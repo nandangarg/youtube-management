@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YouTube Downloader</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <nav class="sidebar">
+        <div class="sidebar-header">
+            <h2>YT Downloader</h2>
+        </div>
+        <ul class="nav-links">
+            <li>
+                <a href="#" class="nav-link active" data-page="audio">
+                    <span class="icon">&#9835;</span>
+                    <span>Download Audio</span>
+                </a>
+            </li>
+            <li>
+                <a href="#" class="nav-link" data-page="transcript">
+                    <span class="icon">&#9776;</span>
+                    <span>Download Transcript</span>
+                </a>
+            </li>
+        </ul>
+    </nav>
+
+    <main class="content">
+        <!-- Audio Download Page -->
+        <div class="page active" id="page-audio">
+            <h1>Download Audio</h1>
+            <p class="description">Extract audio from a YouTube video and save as MP3.</p>
+            <div class="form-card">
+                <div class="input-group">
+                    <label for="audio-url">YouTube URL</label>
+                    <input type="text" id="audio-url" placeholder="https://www.youtube.com/watch?v=...">
+                </div>
+                <button id="btn-download-audio" class="btn btn-primary">Download MP3</button>
+                <div id="audio-progress" class="progress-log hidden"></div>
+                <div id="audio-status" class="status"></div>
+            </div>
+        </div>
+
+        <!-- Transcript Download Page -->
+        <div class="page" id="page-transcript">
+            <h1>Download Transcript</h1>
+            <p class="description">Download the transcript/subtitles of a YouTube video in your chosen language.</p>
+            <div class="form-card">
+                <div class="input-group">
+                    <label for="transcript-url">YouTube URL</label>
+                    <input type="text" id="transcript-url" placeholder="https://www.youtube.com/watch?v=...">
+                </div>
+                <button id="btn-fetch-languages" class="btn btn-secondary">Fetch Available Languages</button>
+
+                <div id="language-section" class="hidden">
+                    <div class="input-group">
+                        <label for="language-select">Select Language</label>
+                        <select id="language-select"></select>
+                    </div>
+                    <button id="btn-download-transcript" class="btn btn-primary">Download Transcript</button>
+                </div>
+
+                <div id="transcript-status" class="status"></div>
+            </div>
+        </div>
+    </main>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
