@@ -1,3 +1,8 @@
 yt-dlp
 flask
 youtube-transcript-api
+anthropic
+openai
+python-docx
+python-dotenv
+faster-whisper

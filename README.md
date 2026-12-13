@@ -1,40 +1,34 @@
 # YouTube Audio Downloader
 
-A simple Python script to download audio from YouTube videos and convert them to MP3 format using `yt-dlp`.
+Download audio and transcripts from YouTube videos. Includes a CLI tool and a browser-based web UI.
 
-## Prerequisites
+## Quick start
 
-- Python 3.x
-- `ffmpeg` installed on your system (required for audio extraction)
-- `yt-dlp` Python package
+1. Install system dependencies (FFmpeg + Deno):
+   ```bash
+   brew install ffmpeg deno
+   ```
 
-## Installation
-
-1. Install the required Python package:
+2. Install Python dependencies:
    ```bash
    pip install -r requirements.txt
    ```
 
-2. Ensure `ffmpeg` is installed:
-   - **macOS**: `brew install ffmpeg`
-   - **Ubuntu/Debian**: `sudo apt update && sudo apt install ffmpeg`
-   - **Windows**: Download from [ffmpeg.org](https://ffmpeg.org/download.html) and add to PATH.
+3. Run the web app:
+   ```bash
+   source .venv/bin/activate
+   python3 app.py
+   ```
+   Then open `http://localhost:5000`.
 
-## Usage
+   Or use the CLI directly:
+   ```bash
+   python3 download_audio.py "<youtube-url>"
+   ```
 
-To download audio from a YouTube video:
+## Documentation
 
-```bash
-python3 download_audio.py "YOUTUBE_VIDEO_URL"
-```
-
-By default, the audio will be saved in the `downloads` directory. You can specify a different directory using the `-o` or `--output` flag:
-
-```bash
-python3 download_audio.py "YOUTUBE_VIDEO_URL" -o "my_music"
-```
-
-## Features
-- Extracts the best quality audio.
-- Automatically converts to MP3 (192kbps).
-- Uses the video title as the filename.
+- [Setup](docs/setup.md) — full installation instructions
+- [CLI](docs/cli.md) — command-line usage and options
+- [Web App](docs/web-app.md) — browser UI features
+- [API](docs/api.md) — REST API reference

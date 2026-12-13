@@ -19,6 +19,18 @@
                 </a>
             </li>
             <li>
+                <a href="#" class="nav-link" data-page="video">
+                    <span class="icon">&#9654;</span>
+                    <span>Download Video</span>
+                </a>
+            </li>
+            <li>
+                <a href="#" class="nav-link" data-page="trim">
+                    <span class="icon">&#9986;</span>
+                    <span>Cut / Trim Video</span>
+                </a>
+            </li>
+            <li>
                 <a href="#" class="nav-link" data-page="transcript">
                     <span class="icon">&#9776;</span>
                     <span>Download Transcript</span>
@@ -38,28 +50,419 @@
                     <input type="text" id="audio-url" placeholder="https://www.youtube.com/watch?v=...">
                 </div>
                 <button id="btn-download-audio" class="btn btn-primary">Download MP3</button>
-                <div id="audio-progress" class="progress-log hidden"></div>
+
+                <!-- Audio Progress Card -->
+                <div id="audio-progress-container" class="progress-card hidden">
+                    <div class="progress-card-header">
+                        <span class="progress-status-badge" id="audio-progress-badge">Downloading</span>
+                        <span class="progress-percent" id="audio-progress-percent">0%</span>
+                    </div>
+                    <div class="progress-track">
+                        <div class="progress-bar-fill" id="audio-progress-fill" style="width: 0%;"></div>
+                    </div>
+                    <div class="progress-meta">
+                        <span id="audio-progress-speed">—</span>
+                        <span id="audio-progress-eta">—</span>
+                    </div>
+                    <button type="button" class="btn-toggle-log" data-target="audio-progress">Show Console Log ▼</button>
+                    <div id="audio-progress" class="progress-log hidden"></div>
+                </div>
+
                 <div id="audio-status" class="status"></div>
+            </div>
+        </div>
+
+        <!-- Video Download Page -->
+        <div class="page" id="page-video">
+            <h1>Download Video</h1>
+            <p class="description">Download a YouTube video (with audio) in your chosen quality, or cut a clip directly.</p>
+            <div class="form-card">
+                <div class="input-group">
+                    <label for="video-url">YouTube URL</label>
+                    <input type="text" id="video-url" placeholder="https://www.youtube.com/watch?v=...">
+                </div>
+
+                <div class="action-buttons" style="margin-bottom: 20px;">
+                    <button id="btn-fetch-video" class="btn btn-secondary" type="button">Fetch Video Qualities</button>
+                    <button id="btn-download-video" class="btn btn-primary" type="button">Download MP4</button>
+                </div>
+
+                <!-- Fetched video info -->
+                <div id="dl-video-info" class="video-info hidden" style="margin-top: 0; margin-bottom: 20px;">
+                    <img id="dl-video-thumbnail" src="" alt="Video thumbnail">
+                    <div class="video-info-meta">
+                        <span id="dl-video-title"></span>
+                        <span id="dl-video-duration" class="video-duration-pill hidden"></span>
+                    </div>
+                </div>
+
+                <!-- Quality selector -->
+                <div class="input-group" id="video-quality-group">
+                    <div class="label-with-hint">
+                        <label for="video-quality">Video Quality</label>
+                        <span id="video-quality-hint" class="label-hint">Fetch qualities to see all available resolutions</span>
+                    </div>
+                    <select id="video-quality">
+                        <option value="best" selected>Best Available (Highest Quality + Audio)</option>
+                    </select>
+                </div>
+
+                <!-- Optional Trim while downloading -->
+                <div class="trim-box">
+                    <label class="checkbox-row" for="video-trim-enabled">
+                        <input type="checkbox" id="video-trim-enabled">
+                        <span>Cut / Trim video before saving <span class="label-hint">(preserves audio)</span></span>
+                    </label>
+
+                    <div id="video-trim-fields" class="trim-fields hidden">
+                        <div class="trim-grid">
+                            <div class="input-group">
+                                <label for="video-trim-start">Start Time</label>
+                                <input type="text" id="video-trim-start" value="00:00" placeholder="00:00 or seconds">
+                            </div>
+                            <div class="input-group">
+                                <div class="label-with-hint">
+                                    <label id="video-trim-second-label" for="video-trim-second">End Time</label>
+                                    <div class="mode-pills" id="video-trim-mode">
+                                        <button type="button" class="mode-pill active" data-mode="end">End Time</button>
+                                        <button type="button" class="mode-pill" data-mode="length">Length</button>
+                                    </div>
+                                </div>
+                                <input type="text" id="video-trim-second" placeholder="e.g. 01:30 or 90">
+                            </div>
+                        </div>
+                        <div class="trim-hint-row">
+                            <span>Accepted formats: <code>SS</code> (e.g. <code>45</code>), <code>MM:SS</code> (<code>01:30</code>), or <code>HH:MM:SS</code> (<code>01:05:00</code>).</span>
+                            <span id="video-trim-summary" class="trim-summary"></span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Video Progress Card -->
+                <div id="video-progress-container" class="progress-card hidden">
+                    <div class="progress-card-header">
+                        <span class="progress-status-badge" id="video-progress-badge">Downloading</span>
+                        <span class="progress-percent" id="video-progress-percent">0%</span>
+                    </div>
+                    <div class="progress-track">
+                        <div class="progress-bar-fill" id="video-progress-fill" style="width: 0%;"></div>
+                    </div>
+                    <div class="progress-meta">
+                        <span id="video-progress-meta-left">—</span>
+                        <span id="video-progress-meta-right">—</span>
+                    </div>
+                    <button type="button" class="btn-toggle-log" data-target="video-progress">Show Console Log ▼</button>
+                    <div id="video-progress" class="progress-log hidden"></div>
+                </div>
+
+                <div id="video-status" class="status"></div>
+            </div>
+        </div>
+
+        <!-- Cut / Trim Video Page -->
+        <div class="page" id="page-trim">
+            <h1>Cut / Trim Video</h1>
+            <p class="description">Trim any downloaded or local video by start and end time or clip length. Audio is preserved.</p>
+            <div class="form-card">
+                <div class="input-group">
+                    <div class="label-with-hint">
+                        <label for="trim-file-select">Select Video from downloads/</label>
+                        <button type="button" id="btn-refresh-videos" class="btn-link-inline">↻ Refresh list</button>
+                    </div>
+                    <select id="trim-file-select">
+                        <option value="">-- Select a video file --</option>
+                    </select>
+                </div>
+
+                <div class="upload-divider">
+                    <span>or upload a video from your computer</span>
+                </div>
+
+                <div class="input-group">
+                    <label for="trim-file-upload" class="upload-dropzone" id="trim-upload-label">
+                        <span>Choose a local video file (.mp4, .mkv, .webm, .mov)</span>
+                        <input type="file" id="trim-file-upload" accept="video/*,.mkv,.webm,.mp4,.mov,.avi,.m4v" hidden>
+                    </label>
+                </div>
+
+                <!-- Preview & metadata -->
+                <div id="trim-preview-section" class="trim-preview-section hidden">
+                    <video id="trim-video-player" class="trim-video-player" controls preload="metadata"></video>
+                    <div class="trim-meta-bar">
+                        <span id="trim-meta-duration">Duration: —</span>
+                        <span id="trim-meta-resolution">Resolution: —</span>
+                        <span id="trim-meta-audio">Audio: —</span>
+                    </div>
+                    <div class="player-time-actions">
+                        <button type="button" id="btn-set-start-from-player" class="btn btn-secondary btn-sm">Use Current Time as Start</button>
+                        <button type="button" id="btn-set-end-from-player" class="btn btn-secondary btn-sm">Use Current Time as End</button>
+                    </div>
+                </div>
+
+                <!-- Cut inputs -->
+                <div class="trim-grid" style="margin-top: 16px;">
+                    <div class="input-group">
+                        <label for="trim-start">Start Time</label>
+                        <input type="text" id="trim-start" value="00:00" placeholder="00:00 or seconds">
+                    </div>
+                    <div class="input-group">
+                        <div class="label-with-hint">
+                            <label id="trim-second-label" for="trim-second">End Time</label>
+                            <div class="mode-pills" id="trim-page-mode">
+                                <button type="button" class="mode-pill active" data-mode="end">End Time</button>
+                                <button type="button" class="mode-pill" data-mode="length">Length</button>
+                            </div>
+                        </div>
+                        <input type="text" id="trim-second" placeholder="e.g. 00:30 or 30">
+                    </div>
+                </div>
+
+                <div class="trim-hint-row" style="margin-bottom: 18px;">
+                    <span>Formats: <code>SS</code> (<code>45</code>), <code>MM:SS</code> (<code>01:30</code>), or <code>HH:MM:SS</code> (<code>01:05:00</code>).</span>
+                    <span id="trim-page-summary" class="trim-summary"></span>
+                </div>
+
+                <button id="btn-trim-video" class="btn btn-primary" type="button">Cut &amp; Save Trimmed Video</button>
+
+                <!-- Trim Progress Card -->
+                <div id="trim-progress-container" class="progress-card hidden">
+                    <div class="progress-card-header">
+                        <span class="progress-status-badge" id="trim-progress-badge">Trimming</span>
+                        <span class="progress-percent" id="trim-progress-percent">0%</span>
+                    </div>
+                    <div class="progress-track">
+                        <div class="progress-bar-fill" id="trim-progress-fill" style="width: 0%;"></div>
+                    </div>
+                    <div class="progress-meta">
+                        <span id="trim-progress-meta-left">—</span>
+                        <span id="trim-progress-meta-right">—</span>
+                    </div>
+                    <button type="button" class="btn-toggle-log" data-target="trim-progress">Show Console Log ▼</button>
+                    <div id="trim-progress" class="progress-log hidden"></div>
+                </div>
+
+                <div id="trim-status" class="status"></div>
             </div>
         </div>
 
         <!-- Transcript Download Page -->
         <div class="page" id="page-transcript">
             <h1>Download Transcript</h1>
-            <p class="description">Download the transcript/subtitles of a YouTube video in your chosen language.</p>
+            <p class="description">Download the transcript of a YouTube video, or translate it to Hindi.</p>
             <div class="form-card">
+
+                <!-- URL -->
                 <div class="input-group">
                     <label for="transcript-url">YouTube URL</label>
                     <input type="text" id="transcript-url" placeholder="https://www.youtube.com/watch?v=...">
                 </div>
                 <button id="btn-fetch-languages" class="btn btn-secondary">Fetch Available Languages</button>
 
+                <!-- Video info card -->
+                <div id="video-info" class="video-info hidden">
+                    <img id="video-thumbnail" src="" alt="Video thumbnail">
+                    <span id="video-title"></span>
+                </div>
+
+                <!-- Language selector + action buttons -->
                 <div id="language-section" class="hidden">
                     <div class="input-group">
-                        <label for="language-select">Select Language</label>
+                        <label for="language-select">Select YouTube Caption Language</label>
                         <select id="language-select"></select>
                     </div>
-                    <button id="btn-download-transcript" class="btn btn-primary">Download Transcript</button>
+
+                    <div class="action-buttons">
+                        <button id="btn-download-transcript" class="btn btn-secondary">Download Transcript</button>
+                        <button id="btn-translate-hindi" class="btn btn-primary">Translate to Hindi (.docx)</button>
+                    </div>
+
+                    <div class="whisper-alt-link">
+                        <span>Need a cleaner transcript or custom vocabulary? </span>
+                        <a href="#" id="link-toggle-whisper">Transcribe audio with Whisper 🎙</a>
+                    </div>
+                </div>
+
+                <!-- Whisper Transcription Section -->
+                <div id="whisper-section" class="whisper-section hidden">
+                    <div id="whisper-notice" class="whisper-notice hidden">
+                        <div class="notice-icon">🎙</div>
+                        <div class="notice-text">
+                            <strong>No YouTube captions found.</strong>
+                            <span>You can transcribe the audio directly using Whisper AI below.</span>
+                        </div>
+                    </div>
+
+                    <div class="whisper-header">
+                        <h3>🎙 Transcribe Audio with Whisper</h3>
+                        <p class="whisper-sub">Extract speech directly from the video audio using local AI or OpenAI Whisper.</p>
+                    </div>
+
+                    <!-- Whisper Engine Selector -->
+                    <div class="whisper-engine-selector">
+                        <div class="whisper-engine-card selected" data-engine="local">
+                            <div class="whisper-engine-icon">💻</div>
+                            <div class="whisper-engine-name">Local (faster-whisper)</div>
+                            <div class="whisper-engine-sub">Free · Offline · Private</div>
+                        </div>
+                        <div class="whisper-engine-card" data-engine="openai">
+                            <div class="whisper-engine-icon">☁️</div>
+                            <div class="whisper-engine-name">OpenAI Whisper API</div>
+                            <div class="whisper-engine-sub">Cloud · Fast · Requires API key</div>
+                        </div>
+                    </div>
+
+                    <!-- Local Whisper Config -->
+                    <div id="config-whisper-local" class="whisper-engine-config">
+                        <div class="input-group">
+                            <label for="whisper-model">Model Size</label>
+                            <select id="whisper-model">
+                                <option value="base" selected>base — Fast &amp; Balanced (Recommended)</option>
+                                <option value="small">small — Higher Accuracy</option>
+                                <option value="tiny">tiny — Fastest, Minimal Memory</option>
+                                <option value="medium">medium — Very High Accuracy</option>
+                                <option value="large-v3-turbo">large-v3-turbo — Best Local Quality</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- OpenAI Whisper Config -->
+                    <div id="config-whisper-openai" class="whisper-engine-config hidden">
+                        <div class="input-group">
+                            <label for="whisper-openai-key">
+                                OpenAI API Key
+                                <span id="whisper-openai-badge" class="key-badge hidden">✓ set in .env</span>
+                            </label>
+                            <input type="password" id="whisper-openai-key" placeholder="sk-… (leave blank to use .env)">
+                        </div>
+                    </div>
+
+                    <!-- Common Whisper options: Language + Initial Prompt -->
+                    <div class="input-group">
+                        <label for="whisper-language">Audio Language</label>
+                        <select id="whisper-language">
+                            <option value="auto" selected>Auto-detect Language</option>
+                            <option value="en">English (en)</option>
+                            <option value="hi">Hindi (hi)</option>
+                            <option value="sa">Sanskrit (sa)</option>
+                            <option value="bn">Bengali (bn)</option>
+                        </select>
+                    </div>
+
+                    <div class="input-group">
+                        <div class="label-with-hint">
+                            <label for="whisper-prompt">Domain Context / Vocabulary Bias (Initial Prompt)</label>
+                            <span class="label-hint">Guides Whisper on spelling of spiritual names and Sanskrit terms</span>
+                        </div>
+                        <textarea id="whisper-prompt" rows="3" placeholder="Enter keywords, names, or terminology..."></textarea>
+                    </div>
+
+                    <div class="action-buttons">
+                        <button id="btn-transcribe-whisper" class="btn btn-primary">Transcribe Video with Whisper</button>
+                    </div>
+                </div>
+
+                <!-- AI Settings (collapsible, shown after language fetch) -->
+                <div id="ai-settings-section" class="ai-settings hidden">
+                    <button id="btn-toggle-ai-settings" class="ai-settings-toggle" type="button">
+                        <span>⚙ AI Settings</span>
+                        <span id="ai-settings-arrow" class="ai-settings-arrow">▼</span>
+                    </button>
+                    <div id="ai-settings-body" class="ai-settings-body hidden">
+
+                        <!-- Provider cards -->
+                        <div class="provider-selector">
+                            <div class="provider-card selected" data-provider="claude">
+                                <div class="provider-icon">🤖</div>
+                                <div class="provider-name">Claude</div>
+                                <div class="provider-sub">Anthropic · Best quality</div>
+                            </div>
+                            <div class="provider-card" data-provider="openai">
+                                <div class="provider-icon">✦</div>
+                                <div class="provider-name">GPT</div>
+                                <div class="provider-sub">OpenAI · Fast &amp; cheap</div>
+                            </div>
+                            <div class="provider-card" data-provider="lmstudio">
+                                <div class="provider-icon">💻</div>
+                                <div class="provider-name">LM Studio</div>
+                                <div class="provider-sub">Local · Free &amp; private</div>
+                            </div>
+                        </div>
+
+                        <!-- Claude config -->
+                        <div id="config-claude" class="provider-config">
+                            <div class="input-group">
+                                <label for="claude-api-key">
+                                    API Key
+                                    <span id="claude-key-badge" class="key-badge hidden">✓ set in .env</span>
+                                </label>
+                                <input type="password" id="claude-api-key" placeholder="sk-ant-… (leave blank to use .env)">
+                            </div>
+                            <div class="input-group">
+                                <label for="claude-model">Model</label>
+                                <select id="claude-model">
+                                    <option value="claude-sonnet-4-6">claude-sonnet-4-6 — Recommended</option>
+                                    <option value="claude-haiku-4-5-20251001">claude-haiku-4-5 — Faster, cheaper</option>
+                                    <option value="claude-opus-4-7">claude-opus-4-7 — Best quality</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- OpenAI config -->
+                        <div id="config-openai" class="provider-config hidden">
+                            <div class="input-group">
+                                <label for="openai-api-key">
+                                    API Key
+                                    <span id="openai-key-badge" class="key-badge hidden">✓ set in .env</span>
+                                </label>
+                                <input type="password" id="openai-api-key" placeholder="sk-… (leave blank to use .env)">
+                            </div>
+                            <div class="input-group">
+                                <label for="openai-model">Model</label>
+                                <select id="openai-model">
+                                    <option value="gpt-4o">gpt-4o — Best quality</option>
+                                    <option value="gpt-4o-mini">gpt-4o-mini — Fast &amp; cheap</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <!-- LM Studio config -->
+                        <div id="config-lmstudio" class="provider-config hidden">
+                            <div class="input-group">
+                                <label for="lmstudio-url">Base URL</label>
+                                <input type="text" id="lmstudio-url" value="http://localhost:1234/v1">
+                            </div>
+                            <div class="input-group">
+                                <label for="lmstudio-model">
+                                    Model name
+                                    <span class="label-hint">(as shown in LM Studio)</span>
+                                </label>
+                                <input type="text" id="lmstudio-model" placeholder="e.g. qwen2.5-72b-instruct">
+                            </div>
+                        </div>
+
+                    </div><!-- /ai-settings-body -->
+                </div><!-- /ai-settings-section -->
+
+                <!-- Transcript & Whisper Progress Card -->
+                <div id="transcript-progress-container" class="progress-card hidden">
+                    <div class="progress-card-header">
+                        <span class="progress-status-badge" id="transcript-progress-badge">Processing</span>
+                        <span class="progress-percent" id="transcript-progress-percent">0%</span>
+                    </div>
+                    <div class="progress-track">
+                        <div class="progress-bar-fill" id="transcript-progress-fill" style="width: 0%;"></div>
+                    </div>
+                    <div class="progress-meta">
+                        <span id="transcript-progress-meta-left">—</span>
+                        <span id="transcript-progress-meta-right">—</span>
+                    </div>
+                    <!-- Live transcription ticker preview -->
+                    <div id="transcript-live-ticker" class="live-ticker hidden">
+                        <span class="live-ticker-badge">Live Transcript</span>
+                        <div id="transcript-live-text" class="live-ticker-text"></div>
+                    </div>
+                    <button type="button" class="btn-toggle-log" data-target="translate-progress">Show Console Log ▼</button>
+                    <div id="translate-progress" class="progress-log hidden"></div>
                 </div>
 
                 <div id="transcript-status" class="status"></div>

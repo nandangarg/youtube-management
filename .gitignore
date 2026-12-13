@@ -1,3 +1,7 @@
 .DS_Store
 downloads/
 .claude/
+.env
+.venv/
+__pycache__/
+*.pyc
