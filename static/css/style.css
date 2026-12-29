@@ -164,6 +164,43 @@ body {
 
 .status.success .download-link:hover { background: #1b5e20; }
 
+.status.success .status-actions {
+    margin-top: 10px;
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+}
+
+.status.success .status-actions .download-link {
+    margin-top: 0;
+}
+
+.status.success .btn-reveal-finder {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 14px;
+    background: #fff;
+    color: #1b5e20;
+    border: 1.5px solid #2e7d32;
+    border-radius: 6px;
+    font-family: inherit;
+    font-weight: 600;
+    font-size: 0.88rem;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+}
+
+.status.success .btn-reveal-finder:hover {
+    background: #e8f5e9;
+}
+
+.status.success .btn-reveal-finder:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
 /* Progress log */
 .progress-log {
     margin-top: 16px;
@@ -255,9 +292,24 @@ body {
 /* Provider selector cards */
 .provider-selector {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 10px;
     margin-bottom: 20px;
+}
+
+.synonym-env-note {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid #e8e6ff;
+    font-size: 0.78rem;
+    color: #555;
+}
+
+.synonym-env-note code {
+    background: #f1f0ff;
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #4338ca;
 }
 
 .provider-card {
@@ -755,6 +807,10 @@ textarea:focus {
 }
 
 @media (max-width: 640px) {
+    .trim-grid,
+    .provider-selector {
+        grid-template-columns: 1fr 1fr;
+    }
     .trim-grid {
         grid-template-columns: 1fr;
     }

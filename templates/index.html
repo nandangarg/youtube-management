@@ -261,7 +261,10 @@
                 <!-- Video info card -->
                 <div id="video-info" class="video-info hidden">
                     <img id="video-thumbnail" src="" alt="Video thumbnail">
-                    <span id="video-title"></span>
+                    <div class="video-info-meta">
+                        <span id="video-title"></span>
+                        <span id="video-duration" class="video-duration-pill hidden"></span>
+                    </div>
                 </div>
 
                 <!-- Language selector + action buttons -->
@@ -269,6 +272,24 @@
                     <div class="input-group">
                         <label for="language-select">Select YouTube Caption Language</label>
                         <select id="language-select"></select>
+                    </div>
+
+                    <!-- Translation time range (YouTube captions) -->
+                    <div class="trim-box">
+                        <div class="trim-grid">
+                            <div class="input-group">
+                                <label for="translate-start-time">Start Time (HH:MM:SS)</label>
+                                <input type="text" id="translate-start-time" value="00:00:00" placeholder="00:28:27">
+                            </div>
+                            <div class="input-group">
+                                <label for="translate-duration-minutes">Duration (minutes)</label>
+                                <input type="number" id="translate-duration-minutes" min="0.5" step="any" placeholder="e.g. 20 (blank = to end)">
+                            </div>
+                        </div>
+                        <div class="trim-hint-row">
+                            <span>Day 1 (<code>00:00:00</code>): 2-column translation only. After <code>00:00:00</code>: adds 7–8 Hindi summary bullets above the table. Boundaries snap to the nearest sentence.</span>
+                            <span id="translate-range-summary" class="trim-summary"></span>
+                        </div>
                     </div>
 
                     <div class="action-buttons">
@@ -371,7 +392,12 @@
 
                         <!-- Provider cards -->
                         <div class="provider-selector">
-                            <div class="provider-card selected" data-provider="claude">
+                            <div class="provider-card selected" data-provider="gemini">
+                                <div class="provider-icon">✨</div>
+                                <div class="provider-name">Gemini</div>
+                                <div class="provider-sub">Google · Low token cost</div>
+                            </div>
+                            <div class="provider-card" data-provider="claude">
                                 <div class="provider-icon">🤖</div>
                                 <div class="provider-name">Claude</div>
                                 <div class="provider-sub">Anthropic · Best quality</div>
@@ -388,8 +414,28 @@
                             </div>
                         </div>
 
+                        <!-- Gemini config -->
+                        <div id="config-gemini" class="provider-config">
+                            <div class="input-group">
+                                <label for="gemini-api-key">
+                                    API Key
+                                    <span id="gemini-key-badge" class="key-badge hidden">✓ set in .env</span>
+                                </label>
+                                <input type="password" id="gemini-api-key" placeholder="AIza… (leave blank to use .env)">
+                            </div>
+                            <div class="input-group">
+                                <label for="gemini-model">Model</label>
+                                <select id="gemini-model">
+                                    <option value="gemini-3.5-flash-lite" selected>gemini-3.5-flash-lite — Recommended (Low tokens, accurate)</option>
+                                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite — Fastest, lowest tokens</option>
+                                    <option value="gemini-3.5-flash">gemini-3.5-flash — Balanced</option>
+                                    <option value="gemini-3.8-flash">gemini-3.8-flash — Highest quality</option>
+                                </select>
+                            </div>
+                        </div>
+
                         <!-- Claude config -->
-                        <div id="config-claude" class="provider-config">
+                        <div id="config-claude" class="provider-config hidden">
                             <div class="input-group">
                                 <label for="claude-api-key">
                                     API Key
@@ -438,6 +484,11 @@
                                 </label>
                                 <input type="text" id="lmstudio-model" placeholder="e.g. qwen2.5-72b-instruct">
                             </div>
+                        </div>
+
+                        <div class="synonym-env-note">
+                            Synonym liberality: <code id="synonym-liberality-value">0.60</code>
+                            <span class="label-hint">(0.0 = strict, 1.0 = very liberal — adjust <code>SYNONYM_LIBERALITY</code> in <code>.env</code>)</span>
                         </div>
 
                     </div><!-- /ai-settings-body -->

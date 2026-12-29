@@ -33,6 +33,23 @@ This installs:
 - `yt-dlp` — YouTube download engine
 - `flask` — web server for the browser UI
 - `youtube-transcript-api` — transcript fetching
+- `google-genai`, `anthropic`, `openai` — AI translation providers
+- `python-docx` — Word (`.docx`) document generation
+- `python-dotenv` — `.env` configuration loading
+- `faster-whisper` — optional local audio transcription
+
+## Environment configuration (`.env`)
+
+Copy `.env.example` to `.env` to configure API keys and translation settings:
+
+```bash
+cp .env.example .env
+```
+
+- `GEMINI_API_KEY` — Google Gemini API key (default translation provider)
+- `ANTHROPIC_API_KEY` — Anthropic Claude API key (optional)
+- `OPENAI_API_KEY` — OpenAI API key (optional; also used for OpenAI Whisper API)
+- `SYNONYM_LIBERALITY` — float between `0.0` and `1.0` (default `0.6`) controlling how liberally difficult/philosophical words receive multiple parenthetical Hindi synonyms during translation. Read live from `.env` on each translation.
 
 ## Keep yt-dlp updated
 

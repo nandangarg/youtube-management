@@ -39,6 +39,38 @@ function clearStatus(elementId) {
   el.textContent = "";
 }
 
+function finderButtonHtml(filename, label = "Show in Finder") {
+  if (!filename) return "";
+  return `<button type="button" class="btn-reveal-finder" data-filename="${escapeHtml(filename)}">📂 ${escapeHtml(label)}</button>`;
+}
+
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest(".btn-reveal-finder");
+  if (!btn) return;
+  const filename = btn.dataset.filename;
+  if (!filename) return;
+  const origHtml = btn.innerHTML;
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/reveal-file", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      btn.textContent = `⚠ ${data.error || "Could not open Finder"}`;
+      setTimeout(() => { btn.innerHTML = origHtml; btn.disabled = false; }, 2500);
+      return;
+    }
+    btn.textContent = "✓ Opened in Finder";
+    setTimeout(() => { btn.innerHTML = origHtml; btn.disabled = false; }, 1800);
+  } catch (_) {
+    btn.textContent = "⚠ Failed to open Finder";
+    setTimeout(() => { btn.innerHTML = origHtml; btn.disabled = false; }, 2500);
+  }
+});
+
 function appendLog(logEl, message) {
   const lines = logEl.querySelectorAll(".log-line");
   const lastLine = lines[lines.length - 1];
@@ -169,7 +201,20 @@ document.getElementById("btn-download-audio").addEventListener("click", async ()
             rightMeta: "100%",
             indeterminate: false,
           });
-          setStatus("audio-status", `Downloaded: "${data.title}" to downloads/ folder.`, "success");
+          const statusEl = document.getElementById("audio-status");
+          statusEl.className = "status success";
+          if (data.filename) {
+            const downloadUrl = `/api/download-file/${encodeURIComponent(data.filename)}`;
+            statusEl.innerHTML = `
+              <div>Downloaded: <strong>${escapeHtml(data.filename)}</strong></div>
+              <div class="status-actions">
+                <a class="download-link" href="${downloadUrl}" download>⬇ Download MP3</a>
+                ${finderButtonHtml(data.filename)}
+              </div>
+            `;
+          } else {
+            statusEl.textContent = `Downloaded: "${data.title}" to downloads/ folder.`;
+          }
         } else if (data.type === "error") {
           appendLog(progressLog, `ERROR: ${data.message}`);
           updateProgressCard("audio-progress-container", {
@@ -191,6 +236,58 @@ document.getElementById("btn-download-audio").addEventListener("click", async ()
 });
 
 // ── Transcript: fetch languages & whisper fallback ─────────────────────────
+let transcriptTotalDuration = null;
+
+function formatHMSJS(totalSeconds) {
+  const total = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function updateTranslateRangeSummary() {
+  const el = document.getElementById("translate-range-summary");
+  if (!el) return;
+  const startRaw = document.getElementById("translate-start-time").value.trim();
+  const durRaw = document.getElementById("translate-duration-minutes").value.trim();
+  let startSec = 0;
+  if (startRaw) {
+    const parsed = parseTimeToSecondsJS(startRaw);
+    if (parsed === null) {
+      el.textContent = "Invalid start time. Use HH:MM:SS (e.g. 00:28:27).";
+      return;
+    }
+    startSec = parsed;
+  }
+  if (transcriptTotalDuration && startSec >= transcriptTotalDuration) {
+    el.textContent = `Start time must be before lecture end (${formatHMSJS(transcriptTotalDuration)}).`;
+    return;
+  }
+  let endText;
+  if (durRaw) {
+    const mins = parseFloat(durRaw);
+    if (Number.isNaN(mins) || mins <= 0) {
+      el.textContent = "Duration must be a positive number of minutes (e.g. 20).";
+      return;
+    }
+    let endSec = startSec + mins * 60;
+    if (transcriptTotalDuration && endSec > transcriptTotalDuration) {
+      endSec = transcriptTotalDuration;
+    }
+    endText = formatHMSJS(endSec);
+  } else {
+    endText = transcriptTotalDuration ? `${formatHMSJS(transcriptTotalDuration)} (end)` : "end of lecture";
+  }
+  const summaryTag = startSec > 0
+    ? `Includes Hindi summary of 00:00:00 – ${formatHMSJS(startSec)}`
+    : "Day 1: no summary section";
+  el.textContent = `Range: ${formatHMSJS(startSec)} – ${endText}  ·  ${summaryTag}`;
+}
+
+document.getElementById("translate-start-time").addEventListener("input", updateTranslateRangeSummary);
+document.getElementById("translate-duration-minutes").addEventListener("input", updateTranslateRangeSummary);
+
 document.getElementById("btn-fetch-languages").addEventListener("click", async () => {
   const url = document.getElementById("transcript-url").value.trim();
   if (!url) { setStatus("transcript-status", "Please enter a YouTube URL.", "error"); return; }
@@ -209,14 +306,23 @@ document.getElementById("btn-fetch-languages").addEventListener("click", async (
     if (data.error) { setStatus("transcript-status", `Error: ${data.error}`, "error"); return; }
 
     // Video info card
+    transcriptTotalDuration = data.duration || null;
     const infoEl = document.getElementById("video-info");
+    const durEl = document.getElementById("video-duration");
     if (data.title) {
       document.getElementById("video-title").textContent = data.title;
       document.getElementById("video-thumbnail").src = data.thumbnail_url || "";
+      if (data.duration_formatted && durEl) {
+        durEl.textContent = `Duration: ${data.duration_formatted}`;
+        durEl.classList.remove("hidden");
+      } else if (durEl) {
+        durEl.classList.add("hidden");
+      }
       infoEl.classList.remove("hidden");
     } else {
       infoEl.classList.add("hidden");
     }
+    updateTranslateRangeSummary();
 
     // Load defaults & provider configs
     await Promise.all([loadWhisperDefaults(), loadProviderConfig()]);
@@ -408,10 +514,11 @@ document.getElementById("btn-transcribe-whisper").addEventListener("click", asyn
           statusEl.className = "status success";
           statusEl.innerHTML = `
             <div>Transcription complete (${data.segments_count} segments)!</div>
-            <div style="margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap;">
+            <div class="status-actions">
               <a class="download-link" href="${txtUrl}" download>⬇ Download .TXT</a>
               <a class="download-link" href="${srtUrl}" download style="background: #455a64;">⬇ Download .SRT</a>
-              <button id="btn-translate-whisper-result" class="btn btn-primary" style="margin-top: 10px; width: 100%;">
+              ${finderButtonHtml(data.filename, "Show .TXT in Finder")}
+              <button id="btn-translate-whisper-result" class="btn btn-primary" style="margin-top: 6px; width: 100%;">
                 Translate this Whisper Transcript to Hindi (.docx)
               </button>
             </div>
@@ -516,7 +623,13 @@ async function translateExistingFile(filename) {
           const downloadUrl = `/api/download-file/${encodeURIComponent(data.filename)}`;
           const statusEl = document.getElementById("transcript-status");
           statusEl.className = "status success";
-          statusEl.innerHTML = `Translation complete! <a class="download-link" href="${downloadUrl}" download>⬇ Download ${data.filename}</a>`;
+          statusEl.innerHTML = `
+            <div>Translation complete!</div>
+            <div class="status-actions">
+              <a class="download-link" href="${downloadUrl}" download>⬇ Download ${escapeHtml(data.filename)}</a>
+              ${finderButtonHtml(data.filename)}
+            </div>
+          `;
         } else if (data.type === "error") {
           appendLog(progressLog, `ERROR: ${data.message}`);
           updateProgressCard("transcript-progress-container", {
@@ -553,7 +666,16 @@ document.getElementById("btn-download-transcript").addEventListener("click", asy
     if (data.error) {
       setStatus("transcript-status", `Error: ${data.error}`, "error");
     } else {
-      setStatus("transcript-status", `Transcript saved: "${data.filename}" in downloads/ folder.`, "success");
+      const downloadUrl = `/api/download-file/${encodeURIComponent(data.filename)}`;
+      const statusEl = document.getElementById("transcript-status");
+      statusEl.className = "status success";
+      statusEl.innerHTML = `
+        <div>Transcript saved: <strong>${escapeHtml(data.filename)}</strong> in <code>downloads/</code> folder.</div>
+        <div class="status-actions">
+          <a class="download-link" href="${downloadUrl}" download>⬇ Download .TXT</a>
+          ${finderButtonHtml(data.filename)}
+        </div>
+      `;
     }
   } catch (err) {
     setStatus("transcript-status", `Request failed: ${err.message}`, "error");
@@ -585,17 +707,30 @@ async function loadProviderConfig() {
   try {
     const res = await fetch("/api/provider-config");
     const data = await res.json();
+    const geminiBadge = document.getElementById("gemini-key-badge");
+    if (geminiBadge) geminiBadge.classList.toggle("hidden", !data.gemini);
     document.getElementById("claude-key-badge").classList.toggle("hidden", !data.claude);
     document.getElementById("openai-key-badge").classList.toggle("hidden", !data.openai);
     const whisperBadge = document.getElementById("whisper-openai-badge");
     if (whisperBadge) whisperBadge.classList.toggle("hidden", !data.openai);
+    const libEl = document.getElementById("synonym-liberality-value");
+    if (libEl && data.synonym_liberality !== undefined) {
+      libEl.textContent = Number(data.synonym_liberality).toFixed(2);
+    }
   } catch (_) {}
 }
 
 function getProviderParams() {
   const selected = document.querySelector(".provider-card.selected");
-  const provider = selected ? selected.dataset.provider : "claude";
+  const provider = selected ? selected.dataset.provider : "gemini";
 
+  if (provider === "gemini") {
+    return {
+      provider,
+      api_key: document.getElementById("gemini-api-key").value.trim(),
+      model: document.getElementById("gemini-model").value,
+    };
+  }
   if (provider === "claude") {
     return {
       provider,
@@ -623,6 +758,17 @@ function getProviderParams() {
 document.getElementById("btn-translate-hindi").addEventListener("click", async () => {
   const url = document.getElementById("transcript-url").value.trim();
   const language = document.getElementById("language-select").value;
+  const startTime = document.getElementById("translate-start-time").value.trim();
+  const durationMinutes = document.getElementById("translate-duration-minutes").value.trim();
+
+  if (startTime && parseTimeToSecondsJS(startTime) === null) {
+    setStatus("transcript-status", "Invalid Start Time. Use HH:MM:SS (e.g. 00:28:27).", "error");
+    return;
+  }
+  if (durationMinutes && (Number.isNaN(parseFloat(durationMinutes)) || parseFloat(durationMinutes) <= 0)) {
+    setStatus("transcript-status", "Duration must be a positive number of minutes (e.g. 20).", "error");
+    return;
+  }
 
   // Ensure AI settings are visible so user can fix config if needed
   const body = document.getElementById("ai-settings-body");
@@ -643,11 +789,18 @@ document.getElementById("btn-translate-hindi").addEventListener("click", async (
   btn.disabled = true;
   document.getElementById("btn-download-transcript").disabled = true;
   progressLog.innerHTML = "";
-  progressLog.classList.remove("hidden");
   clearStatus("transcript-status");
 
-  // Step 1: download transcript first, get the filename
-  setStatus("transcript-status", "Fetching transcript...", "loading");
+  updateProgressCard("transcript-progress-container", {
+    badge: "Fetching Captions",
+    percent: 0,
+    leftMeta: "Downloading timestamped YouTube captions...",
+    rightMeta: `AI: ${providerParams.provider}`,
+    liveText: "",
+    indeterminate: true,
+  });
+
+  // Step 1: download transcript + timestamped segments sidecar
   let filename;
   try {
     const res = await fetch("/api/download-transcript", {
@@ -657,29 +810,63 @@ document.getElementById("btn-translate-hindi").addEventListener("click", async (
     });
     const data = await res.json();
     if (data.error) {
+      updateProgressCard("transcript-progress-container", {
+        badge: "Error",
+        percent: 0,
+        leftMeta: "Caption fetch failed",
+        rightMeta: "",
+        indeterminate: false,
+      });
       setStatus("transcript-status", `Error fetching transcript: ${data.error}`, "error");
+      btn.disabled = false;
+      document.getElementById("btn-download-transcript").disabled = false;
       return;
     }
     filename = data.filename;
-    clearStatus("transcript-status");
+    if (data.duration) {
+      transcriptTotalDuration = data.duration;
+      updateTranslateRangeSummary();
+    }
     appendLog(progressLog, `Transcript ready: ${filename}`);
   } catch (err) {
     setStatus("transcript-status", `Failed to fetch transcript: ${err.message}`, "error");
-    return;
-  } finally {
     btn.disabled = false;
     document.getElementById("btn-download-transcript").disabled = false;
+    return;
   }
 
-  // Step 2: stream translation
-  btn.disabled = true;
-  document.getElementById("btn-download-transcript").disabled = true;
+  // Step 2: stream translation (with optional summary + range slicing)
   try {
     const res = await fetch("/api/translate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename, ...providerParams }),
+      body: JSON.stringify({
+        filename,
+        url,
+        language,
+        start_time: startTime,
+        duration_minutes: durationMinutes,
+        ...providerParams,
+      }),
     });
+
+    if (!res.ok) {
+      let errMsg = `HTTP ${res.status}`;
+      try {
+        const errData = await res.json();
+        if (errData.error) errMsg = errData.error;
+      } catch (_) {}
+      appendLog(progressLog, `ERROR: ${errMsg}`);
+      updateProgressCard("transcript-progress-container", {
+        badge: "Error",
+        percent: 0,
+        leftMeta: "Translation failed",
+        rightMeta: "",
+        indeterminate: false,
+      });
+      setStatus("transcript-status", `Error: ${errMsg}`, "error");
+      return;
+    }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -696,14 +883,49 @@ document.getElementById("btn-translate-hindi").addEventListener("click", async (
         const data = JSON.parse(line.slice(6));
         if (data.type === "progress") {
           appendLog(progressLog, data.message);
+          const partMatch = data.message.match(/part\s+(\d+)\s+of\s+(\d+)/i);
+          let pctVal = null;
+          if (partMatch) {
+            pctVal = Math.round((parseInt(partMatch[1], 10) / parseInt(partMatch[2], 10)) * 100);
+          }
+          updateProgressCard("transcript-progress-container", {
+            badge: "Translating to Hindi",
+            percent: pctVal,
+            leftMeta: data.message,
+            rightMeta: `AI: ${providerParams.provider}`,
+            indeterminate: pctVal === null,
+          });
         } else if (data.type === "done") {
           appendLog(progressLog, `Done! Saved "${data.filename}"`);
+          updateProgressCard("transcript-progress-container", {
+            badge: "Translation Completed",
+            percent: 100,
+            leftMeta: `Saved ${data.filename}`,
+            rightMeta: "100%",
+            indeterminate: false,
+          });
           const downloadUrl = `/api/download-file/${encodeURIComponent(data.filename)}`;
           const statusEl = document.getElementById("transcript-status");
           statusEl.className = "status success";
-          statusEl.innerHTML = `Translation complete! <a class="download-link" href="${downloadUrl}" download>⬇ Download ${data.filename}</a>`;
+          const metaNote = data.range_start && data.range_end
+            ? ` (${escapeHtml(data.range_start)} – ${escapeHtml(data.range_end)}${data.has_summary ? `, with ${data.summary_count} summary bullets` : ""})`
+            : "";
+          statusEl.innerHTML = `
+            <div>Translation complete${metaNote}!</div>
+            <div class="status-actions">
+              <a class="download-link" href="${downloadUrl}" download>⬇ Download ${escapeHtml(data.filename)}</a>
+              ${finderButtonHtml(data.filename)}
+            </div>
+          `;
         } else if (data.type === "error") {
           appendLog(progressLog, `ERROR: ${data.message}`);
+          updateProgressCard("transcript-progress-container", {
+            badge: "Error",
+            percent: 0,
+            leftMeta: "Translation failed",
+            rightMeta: "",
+            indeterminate: false,
+          });
           setStatus("transcript-status", `Error: ${data.message}`, "error");
         }
       }
@@ -1029,8 +1251,9 @@ document.getElementById("btn-download-video").addEventListener("click", async ()
         const safeFilename = escapeHtml(data.filename);
         statusEl.innerHTML = `
           <div>${data.trimmed ? "Trimmed video" : "Video"} saved: <strong>${safeFilename}</strong></div>
-          <div style="margin-top: 8px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
-            <a class="download-link" href="${downloadUrl}" download style="margin-top: 0;">⬇ Download MP4</a>
+          <div class="status-actions">
+            <a class="download-link" href="${downloadUrl}" download>⬇ Download MP4</a>
+            ${finderButtonHtml(data.filename)}
             <button type="button" class="btn btn-secondary btn-sm" id="btn-goto-trim-downloaded">✂ Cut / Trim this Video</button>
           </div>
         `;
@@ -1264,7 +1487,10 @@ document.getElementById("btn-trim-video").addEventListener("click", async () => 
         const safeFilename = escapeHtml(data.filename);
         statusEl.innerHTML = `
           <div>Trimmed video saved: <strong>${safeFilename}</strong> (${escapeHtml(data.duration_formatted)}${data.filesize_human ? ` · ${escapeHtml(data.filesize_human)}` : ""}${data.has_audio ? " · Audio preserved" : ""})</div>
-          <a class="download-link" href="${downloadUrl}" download>⬇ Download Trimmed MP4</a>
+          <div class="status-actions">
+            <a class="download-link" href="${downloadUrl}" download>⬇ Download Trimmed MP4</a>
+            ${finderButtonHtml(data.filename)}
+          </div>
         `;
         await loadVideoList(filename);
       } else if (data.type === "error") {

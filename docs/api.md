@@ -18,7 +18,7 @@ Downloads audio from a YouTube URL and converts it to MP3. Returns a Server-Sent
 | `type` | Fields | Description |
 |--------|--------|-------------|
 | `progress` | `message` | Status text (percent, speed, ETA) |
-| `done` | `title` | Download finished; `title` is the video title |
+| `done` | `title`, `filename` | Download finished; `title` is the video title and `filename` is the saved file in `downloads/` |
 | `error` | `message` | Something went wrong |
 
 **Example (curl)**
@@ -43,6 +43,11 @@ Returns the list of available caption languages for a YouTube video.
 ```json
 {
   "video_id": "dQw4w9WgXcQ",
+  "title": "Video Title",
+  "thumbnail_url": "https://...",
+  "duration": 3600,
+  "duration_formatted": "01:00:00",
+  "has_captions": true,
   "languages": [
     { "code": "en", "name": "English", "is_generated": false },
     { "code": "es", "name": "Spanish", "is_generated": true }
@@ -54,7 +59,7 @@ Returns the list of available caption languages for a YouTube video.
 
 ## `POST /api/download-transcript`
 
-Downloads a transcript for a YouTube video in the specified language and saves it to `downloads/`.
+Downloads a transcript for a YouTube video in the specified language and saves both `<name>.txt` and a timestamped sidecar `<name>.segments.json` to `downloads/`.
 
 **Request body**
 ```json
@@ -71,7 +76,10 @@ Downloads a transcript for a YouTube video in the specified language and saves i
 {
   "success": true,
   "title": "Video Title",
-  "filename": "Video Title [dQw4w9WgXcQ].en.txt"
+  "filename": "Video Title [dQw4w9WgXcQ].en.txt",
+  "duration": 3600,
+  "duration_formatted": "01:00:00",
+  "segments_count": 842
 }
 ```
 
@@ -79,13 +87,17 @@ Downloads a transcript for a YouTube video in the specified language and saves i
 
 ## `GET /api/provider-config`
 
-Checks which AI provider API keys are configured in the server's `.env` environment variables.
+Checks which AI provider API keys are configured in the server's `.env` environment variables and returns defaults.
 
 **Response**
 ```json
 {
+  "gemini": true,
   "claude": true,
-  "openai": false
+  "openai": false,
+  "default_provider": "gemini",
+  "default_gemini_model": "gemini-3.5-flash-lite",
+  "synonym_liberality": 0.6
 }
 ```
 
@@ -93,31 +105,38 @@ Checks which AI provider API keys are configured in the server's `.env` environm
 
 ## `POST /api/translate`
 
-Translates a downloaded transcript `.txt` file into Hindi using the selected AI provider, creating a `.docx` document with a side-by-side bilingual table. Returns a Server-Sent Events stream with progress updates.
+Translates a downloaded transcript `.txt` file (or a sentence-snapped time slice of its `.segments.json` sidecar) into Hindi using the selected AI provider, creating a `.docx` document with an optional Hindi summary (when `start_time > 00:00:00`) and a two-column bilingual table. Returns a Server-Sent Events stream with progress updates.
 
 **Request body**
 ```json
 {
   "filename": "Video Title [dQw4w9WgXcQ].en.txt",
-  "provider": "claude",
-  "api_key": "sk-...",
-  "model": "claude-sonnet-4-6",
-  "base_url": "http://localhost:1234/v1"
+  "provider": "gemini",
+  "api_key": "AIza...",
+  "model": "gemini-3.5-flash-lite",
+  "base_url": "http://localhost:1234/v1",
+  "start_time": "00:28:27",
+  "duration_minutes": "20",
+  "url": "https://www.youtube.com/watch?v=...",
+  "language": "en"
 }
 ```
 
 - `filename` (required): Name of the text file in `downloads/`.
-- `provider` (optional): `"claude"`, `"openai"`, or `"lmstudio"`. Defaults to `"claude"`.
+- `provider` (optional): `"gemini"`, `"claude"`, `"openai"`, or `"lmstudio"`. Defaults to `"gemini"`.
 - `api_key` (optional): API key. Falls back to server environment variables if omitted.
-- `model` (optional): Model identifier string.
+- `model` (optional): Model identifier string. Defaults to `gemini-3.5-flash-lite` for Gemini.
 - `base_url` (optional): Custom endpoint URL (used for local LM Studio / OpenAI-compatible servers).
+- `start_time` (optional): Start offset in `HH:MM:SS` (default `00:00:00`). When `> 0`, Section 1 (7–8 Hindi summary bullets) is generated for the earlier portion.
+- `duration_minutes` (optional): Segment length in minutes (e.g. `20`). Blank translates to the end of the lecture.
+- `url`, `language` (optional): Used as a fallback to fetch timestamped captions if the `.segments.json` sidecar is missing.
 
 **Event stream messages**
 
 | `type` | Fields | Description |
 |--------|--------|-------------|
-| `progress` | `message` | Progress update (e.g. `Translating part 1 of 4...`, `Building document...`) |
-| `done` | `filename` | Translation complete; returns output filename (e.g. `Video Title [dQw4w9WgXcQ].en_hindi.docx`) |
+| `progress` | `message` | Progress update (e.g. `Selected segment: ...`, `Generating Hindi summary...`, `Translating part 1 of 4...`, `Building document...`) |
+| `done` | `filename`, `range_start`, `range_end`, `total_duration`, `has_summary`, `summary_count`, `synonym_liberality` | Translation complete; returns range-tagged output filename and metadata |
 | `error` | `message` | Error details |
 
 ---
@@ -195,4 +214,23 @@ Serves any file from the `downloads/` directory as a downloadable file attachmen
 **Example**
 ```bash
 curl -O http://localhost:5000/api/download-file/Video%20Title%20%5BdQw4w9WgXcQ%5D.en_hindi.docx
+```
+
+---
+
+## `POST /api/reveal-file`
+
+Reveals a file inside `downloads/` in macOS Finder (`open -R`), Windows Explorer, or the Linux file manager. Rejects paths outside `downloads/`.
+
+**Request body**
+```json
+{ "filename": "Video Title [dQw4w9WgXcQ].en.txt" }
+```
+
+**Response (success)**
+```json
+{
+  "success": true,
+  "filename": "Video Title [dQw4w9WgXcQ].en.txt"
+}
 ```

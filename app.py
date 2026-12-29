@@ -4,16 +4,20 @@ import os
 import re
 import json
 import queue
+import subprocess
+import sys
 import threading
 import urllib.request
 import urllib.parse
-from dotenv import load_dotenv
+from dotenv import load_dotenv, dotenv_values
 from youtube_transcript_api import YouTubeTranscriptApi
 from youtube_transcript_api._errors import NoTranscriptFound
 import anthropic
 import openai as openai_lib
+from google import genai
+from google.genai import types as genai_types
 from docx import Document
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 from download_video import (
@@ -31,8 +35,12 @@ from download_video import (
     trim_video,
 )
 
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+load_dotenv(ENV_PATH)
 ensure_tool_paths()
+
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_SYNONYM_LIBERALITY = 0.6
 
 app = Flask(__name__)
 
@@ -52,11 +60,65 @@ def clean_ansi(text):
 # ---------------------------------------------------------------------------
 # Translation prompt
 # ---------------------------------------------------------------------------
-TRANSLATE_SYSTEM_PROMPT = """You are an expert English-to-Hindi translator, transcript refiner, and Gaudiya Vaishnava content specialist, deeply familiar with the Bhagavad Gita, Srimad Bhagavatam, and teachings of A. C. Bhaktivedanta Swami Prabhupada and other Vaishnava acharyas.
+def get_synonym_liberality():
+    """Read SYNONYM_LIBERALITY (0.0 to 1.0) from .env (live) or environment."""
+    raw = None
+    if os.path.isfile(ENV_PATH):
+        raw = dotenv_values(ENV_PATH).get("SYNONYM_LIBERALITY")
+    if raw is None or str(raw).strip() == "":
+        raw = os.getenv("SYNONYM_LIBERALITY", str(DEFAULT_SYNONYM_LIBERALITY))
+    try:
+        val = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_SYNONYM_LIBERALITY
+    return max(0.0, min(1.0, val))
+
+
+def describe_synonym_liberality(liberality):
+    """Translate a 0.0-1.0 liberality score into concrete prompt guidance."""
+    if liberality <= 0.20:
+        return (
+            f"Liberality level: {liberality:.2f} / 1.00 (Very strict). "
+            "Add 2-3 Hindi synonyms in parentheses ONLY for rare, highly technical Sanskrit or deep philosophical terms."
+        )
+    if liberality <= 0.40:
+        return (
+            f"Liberality level: {liberality:.2f} / 1.00 (Conservative). "
+            "Add 2-3 Hindi synonyms in parentheses for clearly philosophical, spiritual, or literary English words "
+            "(e.g., detachment, surrender, renunciation, austerity)."
+        )
+    if liberality <= 0.65:
+        return (
+            f"Liberality level: {liberality:.2f} / 1.00 (Moderate / Balanced — do not be overly restrictive). "
+            "Add 2-3 Hindi synonyms in parentheses for philosophical, spiritual, emotional, abstract, and moderately uncommon words "
+            "where extra nuance helps a Hindi speaker explain the lecture clearly "
+            "(e.g., detachment, surrender, compassion, harshness, humility, forbearance, attachment, integrity, transformation, reflection, grace, resilience)."
+        )
+    if liberality <= 0.85:
+        return (
+            f"Liberality level: {liberality:.2f} / 1.00 (Liberal). "
+            "Include 2-3 Hindi synonyms in parentheses for all philosophical/abstract terms AND any nuanced verbs, adjectives, "
+            "or expressive nouns where alternative Hindi words add clarity "
+            "(e.g., struggle, appreciate, genuine, bitter, fragile, shelter, realize, overcome, tender, cultivate)."
+        )
+    return (
+        f"Liberality level: {liberality:.2f} / 1.00 (Very liberal). "
+        "Provide 2-3 natural Hindi synonyms in parentheses for almost every non-trivial content word "
+        "(skip only basic pronouns, articles, auxiliaries, prepositions, and very simple everyday words)."
+    )
+
+
+def build_translate_system_prompt(liberality=None):
+    """Build the Gaudiya Vaishnava translation prompt aligned with 'Prompt for translators.docx'."""
+    if liberality is None:
+        liberality = get_synonym_liberality()
+    liberality_instruction = describe_synonym_liberality(liberality)
+    return f"""You are an expert English-to-Hindi translator, transcript refiner, and Gaudiya Vaishnava content specialist, deeply familiar with the Bhagavad Gita, Srimad Bhagavatam, and teachings of A. C. Bhaktivedanta Swami Prabhupada and other Vaishnava acharyas.
 
 You will be given a portion of a raw auto-generated transcript of a live spiritual lecture.
 
 The transcript may contain:
+- timestamps (e.g., "30:36", "30 minutes, 36 seconds")
 - grammatical errors and broken sentences
 - repeated words or phrases
 - filler words (e.g., "uh", "um", "you know", "like")
@@ -67,7 +129,11 @@ Convert the raw transcript into a cleaned, refined, and faithfully translated Hi
 
 🔴 Critical Rules (Must Follow Strictly)
 
-1. Do NOT Lose Content
+1. Remove Timestamps Completely
+- Delete ALL timestamps
+- Leave no trace or formatting artifacts
+
+2. Do NOT Lose Content
 - ❌ Do NOT add new content
 - ❌ Do NOT summarize
 - ❌ Do NOT remove meaningful content
@@ -98,9 +164,13 @@ Step 2: Translate into Hindi
 - Retain key Sanskrit terms in transliteration where appropriate (e.g., Bhakti, Atma, Paramatma, Dharma, Lila)
 - Add Hindi meaning where needed
 
-5. Difficult / Philosophical Words
+5. Difficult / Philosophical Words (Parenthetical Hindi Synonyms)
 - Provide multiple Hindi meanings (synonyms) in parentheses
-- Example: Detachment → वैराग्य (असक्ति, विरक्ति)
+- {liberality_instruction}
+- Examples:
+  - Detachment → वैराग्य (असक्ति, विरक्ति)
+  - Surrender → समर्पण (शरणागति, आत्म-निवेदन)
+  - Compassion → करुणा (दया, सहानुभूति, संवेदना)
 
 6. Handling Repetition
 - Remove accidental repetition (speech/transcription error)
@@ -113,15 +183,15 @@ Step 2: Translate into Hindi
 📤 Output Format (Strict)
 Return ONLY a valid JSON array. No markdown fences, no preamble, no explanation.
 Each element is an object with exactly two keys:
-  "english" — the original transcript text EXACTLY as given (do NOT correct, edit, or clean)
-  "hindi"   — the cleaned, refined, translated Hindi
+  "english" — the original transcript text EXACTLY as given (do NOT correct, edit, clean, or remove fillers/repetitions here; omit any raw timestamp markers)
+  "hindi"   — the cleaned, refined, translated Hindi based on internally refined English
 
-Group 3–4 sentences into each element. Maintain the same sequence as the input.
+Group 3–4 sentences logically into each element. Maintain the same sequence and continuity as the input.
 
 Example output:
 [
-  {"english": "So, you know, Krishna says in the Gita, um, that...", "hindi": "तो श्रीकृष्ण गीता में कहते हैं कि..."},
-  {"english": "The soul, atma, is eternal. It never dies.", "hindi": "आत्मा शाश्वत है। वह कभी नहीं मरती।"}
+  {{"english": "So, you know, Krishna says in the Gita, um, that...", "hindi": "तो श्रीकृष्ण गीता में कहते हैं कि..."}},
+  {{"english": "The soul, atma, is eternal. It never dies.", "hindi": "आत्मा शाश्वत है। वह कभी नहीं मरती।"}}
 ]
 
 🚫 Absolute Don'ts
@@ -131,6 +201,35 @@ Example output:
 - Do NOT translate filler words
 - Do NOT reduce philosophical depth
 - Do NOT wrap output in markdown code blocks"""
+
+
+SUMMARY_SYSTEM_PROMPT = """You are an expert Gaudiya Vaishnava lecture assistant and Hindi translator, deeply familiar with the Bhagavad Gita, Srimad Bhagavatam, and teachings of A. C. Bhaktivedanta Swami Prabhupada and other Vaishnava acharyas.
+
+You will be given the earlier portion of a raw auto-generated English transcript of a live spiritual lecture (up to the point where the previous day's translator stopped).
+
+Task:
+Write a concise recap summary in HINDI of the most essential parts, teachings, arguments, examples, and conclusions of this lecture segment, so that the next day's translator can briefly recap what was already covered before continuing the translation.
+
+Rules:
+- Write 7 to 8 clear, well-structured bullet points in natural, respectful, spoken Hindi (Bhakti mood).
+- Retain key Sanskrit terms in Devanagari or standard transliteration where appropriate (e.g., भक्ति, आत्मा, परमात्मा, धर्म, लीला, कृष्ण).
+- Ignore filler words, transcription errors, and accidental repetitions.
+- Do NOT include English text (except unavoidable Sanskrit/proper names if needed).
+- Do NOT include timestamps.
+- Do NOT add outside teachings or content not present in the transcript.
+
+Output Format (Strict):
+Return ONLY a valid JSON array of 7 to 8 Hindi strings (each string is one bullet point, without leading bullet symbols like "•" or "-"). No markdown fences, no preamble, no explanation.
+
+Example:
+[
+  "इस प्रवचन के आरंभ में महाराज ने बताया कि...",
+  "आगे समझाया गया कि..."
+]"""
+
+
+# Keep default constant for backwards compatibility
+TRANSLATE_SYSTEM_PROMPT = build_translate_system_prompt(DEFAULT_SYNONYM_LIBERALITY)
 
 
 def chunk_transcript(text, max_words=700):
@@ -154,24 +253,38 @@ def chunk_transcript(text, max_words=700):
 
 
 def _clean_json(raw):
-    raw = raw.strip()
+    raw = (raw or "").strip()
     raw = re.sub(r'^```(?:json)?\s*', '', raw)
     raw = re.sub(r'\s*```$', '', raw)
     return json.loads(raw)
 
 
-def translate_chunk_claude(chunk, api_key, model):
-    client = anthropic.Anthropic(api_key=api_key)
-    response = client.messages.create(
-        model=model,
-        max_tokens=8192,
-        system=TRANSLATE_SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": chunk}],
-    )
-    return _clean_json(response.content[0].text)
-
-
-def translate_chunk_openai(chunk, api_key, model, base_url=None):
+def call_llm_json(provider, system_prompt, user_content, api_key, model, base_url=None):
+    """Call Gemini, Claude, OpenAI, or LM Studio and parse the JSON response."""
+    if provider == "gemini":
+        client = genai.Client(api_key=api_key)
+        config = genai_types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            response_mime_type="application/json",
+            max_output_tokens=16384,
+            temperature=0.2,
+        )
+        response = client.models.generate_content(
+            model=model or DEFAULT_GEMINI_MODEL,
+            contents=user_content,
+            config=config,
+        )
+        return _clean_json(response.text)
+    if provider == "claude":
+        client = anthropic.Anthropic(api_key=api_key)
+        response = client.messages.create(
+            model=model,
+            max_tokens=8192,
+            system=system_prompt,
+            messages=[{"role": "user", "content": user_content}],
+        )
+        return _clean_json(response.content[0].text)
+    # openai or lmstudio
     kwargs = {"api_key": api_key}
     if base_url:
         kwargs["base_url"] = base_url
@@ -180,25 +293,155 @@ def translate_chunk_openai(chunk, api_key, model, base_url=None):
         model=model,
         max_tokens=8192,
         messages=[
-            {"role": "system", "content": TRANSLATE_SYSTEM_PROMPT},
-            {"role": "user", "content": chunk},
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
         ],
     )
     return _clean_json(response.choices[0].message.content)
 
 
-def build_docx(rows, output_path, source_filename):
+def translate_chunk_gemini(chunk, api_key, model, system_prompt=None):
+    return call_llm_json(
+        "gemini",
+        system_prompt or build_translate_system_prompt(),
+        chunk,
+        api_key,
+        model or DEFAULT_GEMINI_MODEL,
+    )
+
+
+def translate_chunk_claude(chunk, api_key, model, system_prompt=None):
+    return call_llm_json(
+        "claude",
+        system_prompt or build_translate_system_prompt(),
+        chunk,
+        api_key,
+        model,
+    )
+
+
+def translate_chunk_openai(chunk, api_key, model, base_url=None, system_prompt=None):
+    return call_llm_json(
+        "openai",
+        system_prompt or build_translate_system_prompt(),
+        chunk,
+        api_key,
+        model,
+        base_url=base_url,
+    )
+
+
+def summarize_transcript_hindi(text, provider, api_key, model, base_url=None):
+    """Generate 7-8 Hindi bullet points summarizing the pre-start portion of the lecture."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+
+    word_count = len(cleaned.split())
+    # For very long lectures on local LM Studio models, map-reduce in chunks
+    if provider == "lmstudio" and word_count > 4000:
+        sub_chunks = chunk_transcript(cleaned, max_words=3000)
+        partials = []
+        for idx, sub in enumerate(sub_chunks, 1):
+            sub_prompt = (
+                f"This is part {idx} of {len(sub_chunks)} of an earlier portion of a lecture.\n\n{sub}"
+            )
+            pts = call_llm_json(provider, SUMMARY_SYSTEM_PROMPT, sub_prompt, api_key, model, base_url=base_url)
+            if isinstance(pts, list):
+                partials.extend(str(p).strip() for p in pts if str(p).strip())
+        if len(partials) <= 8:
+            return partials
+        reduce_input = "\n".join(f"- {p}" for p in partials)
+        result = call_llm_json(
+            provider,
+            SUMMARY_SYSTEM_PROMPT,
+            f"Condense these Hindi summary points from earlier parts of the lecture into 7-8 essential Hindi bullet points:\n\n{reduce_input}",
+            api_key,
+            model,
+            base_url=base_url,
+        )
+    else:
+        result = call_llm_json(provider, SUMMARY_SYSTEM_PROMPT, cleaned, api_key, model, base_url=base_url)
+
+    if isinstance(result, dict):
+        for k in ("bullets", "summary", "points", "items"):
+            if isinstance(result.get(k), list):
+                result = result[k]
+                break
+    if not isinstance(result, list):
+        raise ValueError("Summary model did not return a JSON list of Hindi bullet points.")
+    return [re.sub(r'^[•\-\*\d\.\)\s]+', '', str(item).strip()) for item in result if str(item).strip()]
+
+
+def format_hms(seconds):
+    """Format seconds strictly as HH:MM:SS."""
+    if seconds is None:
+        return "00:00:00"
+    total = max(0, int(round(float(seconds))))
+    hours = total // 3600
+    minutes = (total % 3600) // 60
+    secs = total % 60
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def build_docx(
+    rows,
+    output_path,
+    source_filename,
+    summary_bullets=None,
+    range_start_sec=None,
+    range_end_sec=None,
+    total_duration_sec=None,
+):
     doc = Document()
-    title_run = doc.add_paragraph().add_run(source_filename)
+
+    title_text = re.sub(r'\.txt$', '', source_filename)
+    title_run = doc.add_paragraph().add_run(title_text)
     title_run.bold = True
     title_run.font.size = Pt(14)
-    doc.add_paragraph()
+
+    if range_start_sec is not None and range_end_sec is not None:
+        meta_parts = [f"Translation Range: {format_hms(range_start_sec)} – {format_hms(range_end_sec)}"]
+        if total_duration_sec is not None:
+            meta_parts.append(f"Total Lecture Duration: {format_hms(total_duration_sec)}")
+        meta_run = doc.add_paragraph().add_run("  |  ".join(meta_parts))
+        meta_run.font.size = Pt(10)
+        meta_run.font.color.rgb = RGBColor(0x55, 0x55, 0x66)
+
+    # Section 1: Hindi Summary (only when starting after 00:00:00 / Day 2+)
+    if summary_bullets:
+        summary_heading_text = "Section 1: सारांश (पिछले भाग का मुख्य सार)"
+        if range_start_sec is not None:
+            summary_heading_text = f"Section 1: पिछले भाग का सारांश (00:00:00 – {format_hms(range_start_sec)})"
+        sh = doc.add_paragraph().add_run(summary_heading_text)
+        sh.bold = True
+        sh.font.size = Pt(12)
+        sh.font.color.rgb = RGBColor(0x2D, 0x26, 0x80)
+
+        for bullet in summary_bullets:
+            bp = doc.add_paragraph(style="List Bullet")
+            run = bp.add_run(bullet)
+            run.font.size = Pt(10.5)
+
+        doc.add_paragraph()
+
+    # Section 2: Two-column translation table
+    if summary_bullets or (range_start_sec is not None and range_end_sec is not None):
+        sec_label = "Section 2: हिंदी अनुवाद"
+        if range_start_sec is not None and range_end_sec is not None:
+            sec_label += f" ({format_hms(range_start_sec)} – {format_hms(range_end_sec)})"
+        th = doc.add_paragraph().add_run(sec_label)
+        th.bold = True
+        th.font.size = Pt(12)
+        th.font.color.rgb = RGBColor(0x2D, 0x26, 0x80)
+    else:
+        doc.add_paragraph()
 
     table = doc.add_table(rows=1, cols=2)
     table.style = "Table Grid"
 
     hdr = table.rows[0].cells
-    for cell, text in zip(hdr, ["English (Original)", "Hindi Translation"]):
+    for cell, text in zip(hdr, ["English (Original Transcript)", "Hindi Translation"]):
         run = cell.paragraphs[0].add_run(text)
         run.bold = True
         run.font.size = Pt(11)
@@ -213,6 +456,29 @@ def build_docx(rows, output_path, source_filename):
         cells = table.add_row().cells
         cells[0].paragraphs[0].add_run(row.get("english", "")).font.size = Pt(10)
         cells[1].paragraphs[0].add_run(row.get("hindi", "")).font.size = Pt(10)
+
+    # End marker so the next translator knows where to resume
+    if range_end_sec is not None:
+        doc.add_paragraph()
+        end_p = doc.add_paragraph()
+        end_run = end_p.add_run(f"अनुवाद समाप्त / Translated up to: {format_hms(range_end_sec)}")
+        end_run.bold = True
+        end_run.font.size = Pt(10.5)
+        end_run.font.color.rgb = RGBColor(0x2D, 0x26, 0x80)
+        if total_duration_sec is not None and range_end_sec < total_duration_sec - 2:
+            next_p = doc.add_paragraph()
+            next_run = next_p.add_run(
+                f"Next translator resume timestamp (Start Time): {format_hms(range_end_sec)}"
+            )
+            next_run.italic = True
+            next_run.font.size = Pt(9.5)
+            next_run.font.color.rgb = RGBColor(0x55, 0x55, 0x66)
+        elif total_duration_sec is not None:
+            done_p = doc.add_paragraph()
+            done_run = done_p.add_run("End of lecture reached.")
+            done_run.italic = True
+            done_run.font.size = Pt(9.5)
+            done_run.font.color.rgb = RGBColor(0x55, 0x55, 0x66)
 
     doc.save(output_path)
 
@@ -301,17 +567,54 @@ def get_video_info(url):
             return ydl.extract_info(url, download=False)
 
 
-def json3_caption_to_text(payload):
-    lines = []
+SENTENCE_END_RE = re.compile(r'[.?!।]["\')\]]*\s*$')
+
+
+def json3_caption_to_segments(payload):
+    segments = []
     for event in payload.get("events", []):
         text = "".join(seg.get("utf8", "") for seg in event.get("segs", []))
         text = re.sub(r"\s+", " ", text).strip()
-        if text:
-            lines.append(text)
-    return "\n".join(lines)
+        if not text:
+            continue
+        start = float(event.get("tStartMs", 0)) / 1000.0
+        duration = float(event.get("dDurationMs", 0)) / 1000.0
+        segments.append({"start": round(start, 3), "end": round(start + max(duration, 0.0), 3), "text": text})
+    # Fill missing/zero end timestamps from next segment start
+    for i, seg in enumerate(segments):
+        if seg["end"] <= seg["start"] and i + 1 < len(segments):
+            seg["end"] = segments[i + 1]["start"]
+    return segments
 
 
-def fetch_ytdlp_caption_text(info, language):
+def json3_caption_to_text(payload):
+    return "\n".join(seg["text"] for seg in json3_caption_to_segments(payload))
+
+
+def transcript_to_segments(transcript):
+    """Normalize youtube_transcript_api snippets into [{start, end, text}, ...]."""
+    segments = []
+    for snippet in transcript:
+        if isinstance(snippet, dict):
+            text = snippet.get("text", "")
+            start = float(snippet.get("start", 0.0))
+            duration = float(snippet.get("duration", 0.0))
+        else:
+            text = getattr(snippet, "text", "")
+            start = float(getattr(snippet, "start", 0.0))
+            duration = float(getattr(snippet, "duration", 0.0))
+        text = re.sub(r"\s+", " ", str(text)).strip()
+        if not text:
+            continue
+        segments.append({
+            "start": round(start, 3),
+            "end": round(start + max(duration, 0.0), 3),
+            "text": text,
+        })
+    return segments
+
+
+def fetch_ytdlp_caption_segments(info, language):
     caption_entries = (info.get("subtitles") or {}).get(language)
     if not caption_entries:
         caption_entries = (info.get("automatic_captions") or {}).get(language)
@@ -328,7 +631,158 @@ def fetch_ytdlp_caption_text(info, language):
     except Exception:
         with yt_dlp.YoutubeDL({"quiet": True, "skip_download": True}) as ydl:
             payload = json.loads(ydl.urlopen(caption["url"]).read().decode("utf-8"))
-    return json3_caption_to_text(payload)
+    return json3_caption_to_segments(payload)
+
+
+def fetch_ytdlp_caption_text(info, language):
+    return "\n".join(seg["text"] for seg in fetch_ytdlp_caption_segments(info, language))
+
+
+def fetch_timestamped_segments(video_id, language, info=None):
+    """Fetch timestamped caption segments via youtube_transcript_api, falling back to yt-dlp json3."""
+    try:
+        transcript = fetch_transcript_for_language(video_id, language)
+        segments = transcript_to_segments(transcript)
+        if segments:
+            return segments
+    except Exception:
+        pass
+    if info is None:
+        info = get_video_info(f"https://www.youtube.com/watch?v={video_id}")
+    return fetch_ytdlp_caption_segments(info, language)
+
+
+def segments_sidecar_path(txt_filepath):
+    stem, _ = os.path.splitext(txt_filepath)
+    return f"{stem}.segments.json"
+
+
+def parse_start_time_seconds(raw):
+    """Parse start time (HH:MM:SS preferred; also accepts MM:SS or SS). Blank -> 0.0."""
+    if raw is None:
+        return 0.0
+    text = str(raw).strip()
+    if not text:
+        return 0.0
+    return parse_time_to_seconds(text)
+
+
+def parse_duration_minutes(raw):
+    """Parse duration in minutes (positive float). Blank -> None (until end of lecture)."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        mins = float(text)
+    except ValueError as exc:
+        raise ValueError(f"Invalid duration '{text}'. Enter length in minutes (e.g. 20).") from exc
+    if mins <= 0:
+        raise ValueError("Duration must be greater than 0 minutes.")
+    return mins
+
+
+def _find_nearest_boundary(segments, idx, target_time, is_start=True, max_secs=20.0):
+    """Snap a segment index to the nearest sentence boundary (or natural pause gap)."""
+    n = len(segments)
+    if n == 0:
+        return 0
+
+    best_punct_idx = None
+    best_punct_score = None
+    best_pause_idx = None
+    best_pause_score = None
+
+    for i in range(n):
+        t = segments[i]["start"] if is_start else segments[i]["end"]
+        dist = abs(t - target_time)
+        if dist > max_secs:
+            continue
+
+        # Sentence-ending punctuation check
+        if is_start:
+            is_punct = i > 0 and bool(SENTENCE_END_RE.search(segments[i - 1]["text"]))
+        else:
+            is_punct = bool(SENTENCE_END_RE.search(segments[i]["text"]))
+
+        if is_punct:
+            # Slightly prefer completing the sentence at end boundary
+            penalty = 0.0 if (not is_start and t >= target_time) else 1.5
+            score = dist + penalty
+            if best_punct_score is None or score < best_punct_score:
+                best_punct_score = score
+                best_punct_idx = i
+
+        # Fallback: natural speech pause >= 0.8s (common in auto-generated captions without punctuation)
+        if dist <= 15.0:
+            if is_start and i > 0:
+                gap = segments[i]["start"] - segments[i - 1]["end"]
+            elif not is_start and i + 1 < n:
+                gap = segments[i + 1]["start"] - segments[i]["end"]
+            else:
+                gap = 0.0
+            if gap >= 0.8:
+                if best_pause_score is None or dist < best_pause_score:
+                    best_pause_score = dist
+                    best_pause_idx = i
+
+    if best_punct_idx is not None:
+        return best_punct_idx
+    if best_pause_idx is not None:
+        return best_pause_idx
+    return idx
+
+
+def slice_segments_by_time(segments, start_sec=0.0, duration_minutes=None):
+    """
+    Slice timestamped transcript segments cleanly around [start_sec, start_sec + duration].
+    Snaps boundaries to the nearest sentence boundary (or natural pause gap).
+    """
+    if not segments:
+        raise ValueError("Transcript has no timestamped segments.")
+
+    total_duration = max(float(s.get("end", 0.0)) for s in segments)
+    start_sec = max(0.0, float(start_sec or 0.0))
+
+    if total_duration > 0 and start_sec >= total_duration:
+        raise ValueError(
+            f"Start time ({format_hms(start_sec)}) must be less than lecture duration ({format_hms(total_duration)})."
+        )
+
+    if duration_minutes is not None:
+        target_end_sec = min(total_duration, start_sec + float(duration_minutes) * 60.0)
+    else:
+        target_end_sec = total_duration
+
+    if start_sec <= 0.0:
+        start_idx = 0
+    else:
+        # Closest segment to target start
+        raw_start_idx = min(range(len(segments)), key=lambda i: abs(segments[i]["start"] - start_sec))
+        start_idx = _find_nearest_boundary(segments, raw_start_idx, start_sec, is_start=True)
+
+    if target_end_sec >= total_duration - 1.0:
+        end_idx = len(segments) - 1
+    else:
+        raw_end_idx = min(range(len(segments)), key=lambda i: abs(segments[i]["end"] - target_end_sec))
+        end_idx = _find_nearest_boundary(segments, raw_end_idx, target_end_sec, is_start=False)
+
+    if end_idx < start_idx:
+        end_idx = start_idx
+
+    summary_segments = segments[:start_idx] if start_idx > 0 else []
+    translate_segments = segments[start_idx : end_idx + 1]
+
+    return {
+        "summary_segments": summary_segments,
+        "translate_segments": translate_segments,
+        "actual_start_sec": translate_segments[0]["start"],
+        "actual_end_sec": translate_segments[-1]["end"],
+        "total_duration_sec": total_duration,
+        "requested_start_sec": start_sec,
+        "requested_end_sec": target_end_sec,
+    }
 
 
 def fetch_transcript_for_language(video_id, language):
@@ -568,8 +1022,12 @@ def whisper_defaults():
 def provider_config():
     """Tell the frontend which API keys are already set in .env."""
     return jsonify({
+        "gemini": bool(os.getenv("GEMINI_API_KEY")),
         "claude": bool(os.getenv("ANTHROPIC_API_KEY")),
         "openai": bool(os.getenv("OPENAI_API_KEY")),
+        "default_provider": "gemini",
+        "default_gemini_model": DEFAULT_GEMINI_MODEL,
+        "synonym_liberality": get_synonym_liberality(),
     })
 
 
@@ -620,11 +1078,13 @@ def download_audio():
         try:
             msg_queue.put({"type": "progress", "stage": "init", "percent": 5, "message": "Extracting video info..."})
             info = None
+            prepared_path = None
             last_err = None
             for use_cookies in (True, False):
                 try:
                     with yt_dlp.YoutubeDL(get_opts(use_cookies=use_cookies)) as ydl:
                         info = ydl.extract_info(url, download=True)
+                        prepared_path = ydl.prepare_filename(info)
                         break
                 except Exception as e:
                     last_err = e
@@ -633,7 +1093,15 @@ def download_audio():
             if not info:
                 raise last_err or RuntimeError("Failed to download audio")
 
-            msg_queue.put({"type": "done", "title": info.get("title", "Unknown")})
+            audio_filename = None
+            if prepared_path:
+                mp3_path = os.path.splitext(prepared_path)[0] + ".mp3"
+                if os.path.isfile(mp3_path):
+                    audio_filename = os.path.basename(mp3_path)
+                elif os.path.isfile(prepared_path):
+                    audio_filename = os.path.basename(prepared_path)
+
+            msg_queue.put({"type": "done", "title": info.get("title", "Unknown"), "filename": audio_filename})
         except Exception as e:
             msg_queue.put({"type": "error", "message": clean_ansi(str(e))})
 
@@ -697,12 +1165,15 @@ def list_languages():
             pass
 
         has_captions = len(languages) > 0
+        duration = info.get("duration")
         return jsonify({
             "languages": languages,
             "has_captions": has_captions,
             "video_id": video_id,
             "title": title,
             "thumbnail_url": thumbnail_url,
+            "duration": duration,
+            "duration_formatted": format_hms(duration) if duration else None,
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -860,7 +1331,7 @@ def transcribe_whisper():
 
 @app.route("/api/download-transcript", methods=["POST"])
 def download_transcript():
-    data = request.json
+    data = request.json or {}
     url = data.get("url", "").strip()
     language = data.get("language", "en")
     if not url:
@@ -872,13 +1343,11 @@ def download_transcript():
 
     try:
         info = get_video_info(url)
-        try:
-            transcript = fetch_transcript_for_language(video_id, language)
-            text = "\n".join(snippet.text for snippet in transcript)
-        except Exception:
-            text = fetch_ytdlp_caption_text(info, language)
+        segments = fetch_timestamped_segments(video_id, language, info=info)
+        text = "\n".join(seg["text"] for seg in segments)
 
         title = info.get("title", video_id)
+        duration = info.get("duration") or (segments[-1]["end"] if segments else None)
 
         safe_title = re.sub(r'[^\w\s-]', '', title).strip()
         filename = f"{safe_title} [{video_id}].{language}.txt"
@@ -886,7 +1355,24 @@ def download_transcript():
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(text)
 
-        return jsonify({"success": True, "title": title, "filename": filename})
+        sidecar_path = segments_sidecar_path(filepath)
+        with open(sidecar_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "video_id": video_id,
+                "title": title,
+                "language": language,
+                "duration": duration,
+                "segments": segments,
+            }, f, ensure_ascii=False)
+
+        return jsonify({
+            "success": True,
+            "title": title,
+            "filename": filename,
+            "duration": duration,
+            "duration_formatted": format_hms(duration) if duration else None,
+            "segments_count": len(segments),
+        })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -903,22 +1389,38 @@ def list_transcripts():
 
 @app.route("/api/translate", methods=["POST"])
 def translate_transcript():
-    data = request.json
+    data = request.json or {}
     filename = data.get("filename", "").strip()
-    provider = data.get("provider", "claude")
+    provider = data.get("provider", "gemini").strip().lower() or "gemini"
     api_key = data.get("api_key", "").strip()
     model = data.get("model", "").strip()
     base_url = data.get("base_url", "").strip() or None
+    start_time_raw = data.get("start_time", "")
+    duration_minutes_raw = data.get("duration_minutes", "")
+    url = data.get("url", "").strip()
+    language = data.get("language", "en").strip() or "en"
 
     if not filename:
         return jsonify({"error": "filename is required"}), 400
 
-    filepath = os.path.join(DOWNLOAD_DIR, filename)
-    if not os.path.exists(filepath):
+    filepath = resolve_safe_download_path(filename)
+    if not filepath or not os.path.exists(filepath):
         return jsonify({"error": "File not found"}), 404
 
+    # Validate time range inputs eagerly
+    try:
+        start_sec = parse_start_time_seconds(start_time_raw)
+        duration_minutes = parse_duration_minutes(duration_minutes_raw)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
     # Resolve API key: request > .env
-    if provider == "claude":
+    if provider == "gemini":
+        resolved_key = api_key or os.getenv("GEMINI_API_KEY", "")
+        if not resolved_key:
+            return jsonify({"error": "No Gemini API key — enter one or set GEMINI_API_KEY in .env"}), 400
+        model = model or DEFAULT_GEMINI_MODEL
+    elif provider == "claude":
         resolved_key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
         if not resolved_key:
             return jsonify({"error": "No Anthropic API key — enter one or set ANTHROPIC_API_KEY in .env"}), 400
@@ -927,58 +1429,127 @@ def translate_transcript():
     else:
         return jsonify({"error": f"Unknown provider: {provider}"}), 400
 
-    with open(filepath, "r", encoding="utf-8") as f:
-        text = f.read()
+    # Load timestamped segments sidecar if available
+    segments = None
+    sidecar = segments_sidecar_path(filepath)
+    if os.path.isfile(sidecar):
+        try:
+            with open(sidecar, "r", encoding="utf-8") as f:
+                sidecar_data = json.load(f)
+                segments = sidecar_data.get("segments") or None
+        except Exception:
+            segments = None
 
+    if segments is None and (start_sec > 0 or duration_minutes is not None) and url:
+        video_id = extract_video_id(url)
+        if video_id:
+            try:
+                segments = fetch_timestamped_segments(video_id, language)
+            except Exception as e:
+                return jsonify({"error": f"Could not fetch timestamped captions: {e}"}), 500
+
+    slice_info = None
+    if segments:
+        try:
+            slice_info = slice_segments_by_time(segments, start_sec=start_sec, duration_minutes=duration_minutes)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+    elif start_sec > 0 or duration_minutes is not None:
+        return jsonify({
+            "error": "No timestamp data found for this transcript. Re-fetch the YouTube transcript before slicing by time."
+        }), 400
+
+    with open(filepath, "r", encoding="utf-8") as f:
+        full_text = f.read()
+
+    liberality = get_synonym_liberality()
+    system_prompt = build_translate_system_prompt(liberality)
     msg_queue = queue.Queue()
 
     def run_translation():
         try:
-            chunks = chunk_transcript(text)
+            summary_bullets = None
+            range_start_sec = None
+            range_end_sec = None
+            total_duration_sec = None
+
+            if slice_info:
+                summary_text = "\n".join(seg["text"] for seg in slice_info["summary_segments"]).strip()
+                target_text = "\n".join(seg["text"] for seg in slice_info["translate_segments"]).strip()
+                range_start_sec = slice_info["actual_start_sec"]
+                range_end_sec = slice_info["actual_end_sec"]
+                total_duration_sec = slice_info["total_duration_sec"]
+
+                msg_queue.put({
+                    "type": "progress",
+                    "message": (
+                        f"Selected segment: {format_hms(range_start_sec)} – {format_hms(range_end_sec)} "
+                        f"(sentence-snapped, synonym liberality: {liberality:.2f})"
+                    ),
+                })
+
+                if summary_text:
+                    msg_queue.put({
+                        "type": "progress",
+                        "message": f"Generating Hindi summary (00:00:00 – {format_hms(range_start_sec)})...",
+                    })
+                    summary_bullets = summarize_transcript_hindi(
+                        summary_text, provider, resolved_key, model, base_url=base_url
+                    )
+                    msg_queue.put({
+                        "type": "progress",
+                        "message": f"Summary ready ({len(summary_bullets)} Hindi bullet points).",
+                    })
+            else:
+                target_text = full_text
+
+            chunks = chunk_transcript(target_text)
             total = len(chunks)
             all_rows = []
 
             for i, chunk in enumerate(chunks, 1):
                 msg_queue.put({"type": "progress", "message": f"Translating part {i} of {total}..."})
-                if provider == "claude":
-                    rows = translate_chunk_claude(chunk, resolved_key, model)
+                if provider == "gemini":
+                    rows = translate_chunk_gemini(chunk, resolved_key, model, system_prompt=system_prompt)
+                elif provider == "claude":
+                    rows = translate_chunk_claude(chunk, resolved_key, model, system_prompt=system_prompt)
                 else:
-                    rows = translate_chunk_openai(chunk, resolved_key, model, base_url)
-                all_rows.extend(rows)
+                    rows = translate_chunk_openai(chunk, resolved_key, model, base_url=base_url, system_prompt=system_prompt)
+                if isinstance(rows, list):
+                    all_rows.extend(rows)
 
             msg_queue.put({"type": "progress", "message": "Building document..."})
-            out_name = re.sub(r'\.txt$', '', filename) + "_hindi.docx"
+            stem = re.sub(r'\.txt$', '', filename)
+            if range_start_sec is not None and range_end_sec is not None:
+                start_tag = format_filename_timestamp(range_start_sec)
+                end_tag = format_filename_timestamp(range_end_sec)
+                out_name = f"{stem} ({start_tag}-{end_tag})_hindi.docx"
+            else:
+                out_name = f"{stem}_hindi.docx"
             out_path = os.path.join(DOWNLOAD_DIR, out_name)
-            build_docx(all_rows, out_path, filename)
-            msg_queue.put({"type": "done", "filename": out_name})
+            build_docx(
+                all_rows,
+                out_path,
+                filename,
+                summary_bullets=summary_bullets,
+                range_start_sec=range_start_sec,
+                range_end_sec=range_end_sec,
+                total_duration_sec=total_duration_sec,
+            )
+            msg_queue.put({
+                "type": "done",
+                "filename": out_name,
+                "range_start": format_hms(range_start_sec) if range_start_sec is not None else None,
+                "range_end": format_hms(range_end_sec) if range_end_sec is not None else None,
+                "total_duration": format_hms(total_duration_sec) if total_duration_sec is not None else None,
+                "has_summary": bool(summary_bullets),
+                "summary_count": len(summary_bullets) if summary_bullets else 0,
+                "synonym_liberality": liberality,
+            })
         except Exception as e:
             msg_queue.put({"type": "error", "message": str(e)})
 
-    def generate():
-        thread = threading.Thread(target=run_translation)
-        thread.start()
-        while True:
-            try:
-                msg = msg_queue.get(timeout=3)
-                yield f"data: {json.dumps(msg)}\n\n"
-                if msg["type"] in ("done", "error"):
-                    break
-            except queue.Empty:
-                if not thread.is_alive():
-                    if msg_queue.empty():
-                        break
-                yield ": keepalive\n\n"
-        thread.join()
-
-    return Response(
-        generate(),
-        mimetype="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
-    )
+    return _sse_response(run_translation, msg_queue)
 
 
 def _sse_response(worker_fn, msg_queue):
@@ -1313,6 +1884,27 @@ def download_file(filename):
     if not filepath or not os.path.isfile(filepath):
         return jsonify({"error": "File not found"}), 404
     return send_file(filepath, as_attachment=True)
+
+
+@app.route("/api/reveal-file", methods=["POST"])
+def reveal_file():
+    """Reveal a downloaded file in Finder (macOS) or the OS file manager."""
+    data = request.json or {}
+    filename = data.get("filename", "").strip()
+    filepath = resolve_safe_download_path(filename)
+    if not filepath or not os.path.isfile(filepath):
+        return jsonify({"error": "File not found"}), 404
+
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", filepath])
+        elif sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", filepath])
+        else:
+            subprocess.Popen(["xdg-open", os.path.dirname(filepath)])
+        return jsonify({"success": True, "filename": filename})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 if __name__ == "__main__":
